@@ -30,6 +30,94 @@ COLORS = {
 ORIGINAL_WIDTH = 600
 ORIGINAL_HEIGHT = 400
 
+import random
+random.seed(42)
+
+QUESTION_TEMPLATES = {
+    # 1. Kart identification
+    "ego_kart": [
+        "What kart is the player controlling?",
+        "Which kart is the player's kart?",
+        "What is the name of the ego kart?",
+        "Identify the kart being driven by the player.",
+        "Which kart belongs to the player?",
+    ],
+
+    # 2. Kart counting
+    "kart_count": [
+        "How many karts are visible?",
+        "Count the karts in the image.",
+        "How many racing karts can you see?",
+        "What is the total number of visible karts?",
+        "How many karts appear in this view?",
+    ],
+
+    # 3. Track identification
+    "track": [
+        "What track is this race taking place on?",
+        "Which track are the karts racing on?",
+        "Identify the racing track.",
+        "What is the name of this course?",
+        "Which course is shown in the image?",
+    ],
+
+    # 4. Horizontal position of an opponent
+    "kart_horizontal": [
+        "Is {name} to the left or right of the ego kart?",
+        "Where is {name} horizontally relative to the player?",
+        "Is {name} positioned left or right of the player's kart?",
+        "Which side of the ego kart is {name} on?",
+        "Is {name} on the player's left or right?",
+    ],
+
+    # 5. Vertical position of an opponent
+    "kart_vertical": [
+        "Is {name} in front of or behind the ego kart?",
+        "Is {name} ahead of or behind the player?",
+        "Where is {name} positioned relative to the player's forward direction?",
+        "Is {name} ahead of the ego kart or trailing behind it?",
+        "Is {name} in front of the player's kart or following it?",
+    ],
+
+    # 6. Combined relative position
+    "kart_relative_position": [
+        "Where is {name} relative to the ego kart?",
+        "Describe the position of {name} relative to the player.",
+        "In which direction is {name} from the player's kart?",
+        "Where is {name} located compared with the ego kart?",
+        "Describe where {name} is positioned in relation to the player.",
+    ],
+
+    # 7. Counting opponents by position
+    "count_left": [
+        "How many karts are to the left of the ego kart?",
+        "How many opponents are on the player's left?",
+        "Count the karts positioned left of the player.",
+        "How many visible karts are left of the player's kart?",
+    ],
+
+    "count_right": [
+        "How many karts are to the right of the ego kart?",
+        "How many opponents are on the player's right?",
+        "Count the karts positioned right of the player.",
+        "How many visible karts are right of the player's kart?",
+    ],
+
+    "count_front": [
+        "How many karts are in front of the ego kart?",
+        "How many opponents are ahead of the player?",
+        "Count the karts positioned in front of the player.",
+        "How many visible karts are ahead of the player's kart?",
+    ],
+
+    "count_behind": [
+        "How many karts are behind the ego kart?",
+        "How many opponents are trailing the player?",
+        "Count the karts positioned behind the player.",
+        "How many visible karts are behind the player's kart?",
+    ],
+}
+
 
 def extract_frame_info(image_path: str) -> tuple[int, int]:
     """
@@ -201,6 +289,7 @@ def extract_track_info(info_path: str) -> str:
     return info["track"]
 
 
+
 def generate_qa_pairs(
     info_path: str,
     view_index: int,
@@ -216,7 +305,10 @@ def generate_qa_pairs(
 
     qa_pairs = []
 
-    def add(question, answer):
+    def add(question_type, answer, **kwargs):
+        question = random.choice(QUESTION_TEMPLATES[question_type])
+        question = question.format(**kwargs)
+
         qa_pairs.append({
             "question": question,
             "answer": str(answer)
@@ -229,13 +321,13 @@ def generate_qa_pairs(
     opponents = [k for k in karts if not k["is_center_kart"]]
 
     # 1. Ego kart
-    add("What kart is the ego car?", ego["kart_name"])
+    add("ego_kart", ego["kart_name"])
 
     # 2. Total visible karts
-    add("How many karts are there in the scenario?", len(karts))
+    add("kart_count", len(karts))
 
     # 3. Track
-    add("What track is this?", track)
+    add("track", track)
 
     left = right = front = behind = 0
 
@@ -254,28 +346,24 @@ def generate_qa_pairs(
         front += dy < 0
         behind += dy > 0
 
-        add(
-            f"Is {name} to the left or right of the ego car?",
-            horizontal
-        )
+        add("kart_horizontal", horizontal, name=name)
+
+        add("kart_vertical", vertical, name=name)
 
         add(
-            f"Is {name} in front of or behind the ego car?",
-            vertical
-        )
-
-        add(
-            f"Where is {name} relative to the ego car?",
-            f"{horizontal} and {vertical}"
+            "kart_relative_position",
+            f"{name} is {horizontal} and {vertical} of the ego kart",
+            name=name
         )
 
     # 5. Counting
-    add("How many karts are to the left of the ego car?", left)
-    add("How many karts are to the right of the ego car?", right)
-    add("How many karts are in front of the ego car?", front)
-    add("How many karts are behind the ego car?", behind)
+    add("count_left", left)
+    add("count_right", right)
+    add("count_front", front)
+    add("count_behind", behind)
 
     return qa_pairs
+
 
 def check_qa_pairs(info_file: str, view_index: int):
     """
@@ -319,9 +407,57 @@ Usage Example: Visualize QA pairs for a specific file and view:
 You probably need to add additional commands to Fire below.
 """
 
+import json
+from pathlib import Path
+import random
+
+def generate_dataset(data_dir: str, output_file: str):
+    data_dir = Path(data_dir)
+    dataset = []
+
+    info_files = sorted(data_dir.glob("*_info.json"))
+
+    for info_path in info_files:
+        base_name = info_path.stem.replace("_info", "")
+
+        # Each scenario has 10 camera views
+        for view_index in range(10):
+            image_path = (
+                info_path.parent /
+                f"{base_name}_{view_index:02d}_im.png"
+            )
+
+            if not image_path.exists():
+                continue
+
+            qa_pairs = generate_qa_pairs(
+                str(info_path),
+                view_index
+            )
+
+            for qa in qa_pairs:
+                dataset.append({
+                    "image": str(image_path),
+                    "question": qa["question"],
+                    "answer": qa["answer"]
+                })
+
+    random.shuffle(dataset)
+
+    output_path = Path(output_file)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(output_path, "w") as f:
+        json.dump(dataset, f, indent=2)
+
+    print(f"Generated {len(dataset)} QA pairs")
+    print(f"Saved to {output_path}")
 
 def main():
-    fire.Fire({"check": check_qa_pairs})
+    fire.Fire({
+        "check": check_qa_pairs,
+        "generate": generate_dataset,
+    })
 
 
 if __name__ == "__main__":
