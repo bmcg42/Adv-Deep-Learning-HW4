@@ -119,6 +119,15 @@ QUESTION_TEMPLATES = {
 }
 
 
+from functools import lru_cache
+import json
+
+
+@lru_cache(maxsize=6000)
+def load_info(info_path: str):
+    with open(info_path) as f:
+        return json.load(f)
+
 def extract_frame_info(image_path: str) -> tuple[int, int]:
     """
     Extract frame ID and view index from image filename.
@@ -167,8 +176,7 @@ def draw_detections(
     draw = ImageDraw.Draw(pil_image)
 
     # Read the info.json file
-    with open(info_path) as f:
-        info = json.load(f)
+    info = load_info(str(info_path))
 
     # Extract frame ID and view index from image filename
     _, view_index = extract_frame_info(image_path)
@@ -228,35 +236,34 @@ def extract_kart_objects(
     min_box_size: int = 5
 ) -> list:
 
-    with open(info_path) as f:
-        info = json.load(f)
+    info = load_info(str(info_path))
+
+    if view_index >= len(info["detections"]):
+        return []
 
     detections = info["detections"][view_index]
     kart_objects = []
 
-    # Scale coordinates from original 600x400 resolution
     scale_x = img_width / ORIGINAL_WIDTH
     scale_y = img_height / ORIGINAL_HEIGHT
 
     for detection in detections:
         class_id, track_id, x1, y1, x2, y2 = detection
 
-        # Only process karts
-        if class_id != 1:
+        if int(class_id) != 1:
             continue
 
-        # Scale bounding box
+        track_id = int(track_id)
+
         x1, x2 = x1 * scale_x, x2 * scale_x
         y1, y2 = y1 * scale_y, y2 * scale_y
 
-        # Filter small or out-of-image detections
         if (x2 - x1) < min_box_size or (y2 - y1) < min_box_size:
             continue
 
         if x2 < 0 or x1 > img_width or y2 < 0 or y1 > img_height:
             continue
 
-        # Calculate center
         center_x = (x1 + x2) / 2
         center_y = (y1 + y2) / 2
 
@@ -267,7 +274,6 @@ def extract_kart_objects(
             "is_center_kart": False
         })
 
-    # Identify kart closest to image center
     image_center = (img_width / 2, img_height / 2)
 
     if kart_objects:
@@ -283,12 +289,8 @@ def extract_kart_objects(
     return kart_objects
 
 def extract_track_info(info_path: str) -> str:
-    with open(info_path) as f:
-        info = json.load(f)
-
+    info = load_info(str(info_path))
     return info["track"]
-
-
 
 def generate_qa_pairs(
     info_path: str,

@@ -13,16 +13,12 @@ import random
 random.seed(42)
 
 CAPTION_TEMPLATES = [
-    "A {ego} kart is racing on the {track} track with {count} other karts visible. {relative}",
-
-    "On the {track} track, the player's {ego} kart is racing alongside {count} opponents. {relative}",
-
-    "The racing scene shows a {ego} kart on {track}, with {count} other karts nearby. {relative}",
-
-    "A race is underway on {track}. The player's kart is a {ego}, and {count} other karts are visible. {relative}",
-
-    "The {ego} kart navigates the {track} course among {count} other racers. {relative}",
+    "A {ego} kart is racing on the {track} track. {opponents}",
+    "The player's kart is {ego}, competing on {track}. {opponents}",
+    "A racing scene on {track} features the player's {ego} kart. {opponents}",
+    "On the {track} course, the player's {ego} kart is visible. {opponents}",
 ]
+
 
 def generate_caption(
     info_path: str,
@@ -31,70 +27,62 @@ def generate_caption(
     img_height: int = 100
 ) -> list:
 
-    # Extract information
     karts = extract_kart_objects(
-        info_path,
-        view_index,
-        img_width,
-        img_height
+        info_path, view_index, img_width, img_height
     )
-
     track_name = extract_track_info(info_path)
 
-    # Identify ego kart
-    ego_kart = next(
-        (kart for kart in karts if kart["is_center_kart"]),
+    ego = next(
+        (k for k in karts if k["is_center_kart"]),
         None
     )
 
-    if ego_kart is None:
+    if ego is None:
         return []
 
-    ego_name = ego_kart["kart_name"]
+    others = [k for k in karts if not k["is_center_kart"]]
 
-    # Count other visible karts
-    other_karts = [
-        kart for kart in karts
-        if not kart["is_center_kart"]
-    ]
+    if not others:
+        opponent_description = random.choice([
+            "No other karts are visible.",
+            "The player's kart is the only visible kart.",
+            "The racing scene contains no visible opponents.",
+        ])
+    else:
+        descriptions = []
 
-    count = len(other_karts)
+        for kart in others:
+            x, y = kart["center"]
+            ego_x, ego_y = ego["center"]
 
-    # Describe relative positions
-    relative_descriptions = []
+            horizontal = "to the left" if x < ego_x else "to the right"
+            vertical = (
+                "higher in the image"
+                if y < ego_y
+                else "lower in the image"
+            )
 
-    ego_x, ego_y = ego_kart["center"]
+            descriptions.append(
+                f"{kart['kart_name']} is {horizontal} "
+                f"and {vertical} relative to the player's kart"
+            )
 
-    for kart in other_karts:
-        name = kart["kart_name"]
-        x, y = kart["center"]
-
-        horizontal = "to the left" if x < ego_x else "to the right"
-
-        vertical = "higher in the image than" if y < ego_y else "lower in the image than"
-
-        relative_descriptions.append(
-            f"A {name} kart is {horizontal} and {vertical} the player's kart."
+        opponent_description = (
+            f"{len(others)} other "
+            f"{'kart is' if len(others) == 1 else 'karts are'} visible. "
+            + "; ".join(descriptions)
+            + "."
         )
 
-    relative = (
-        " ".join(relative_descriptions)
-        if relative_descriptions
-        else "No other karts are visible nearby."
-    )
-
-    # Generate varied caption
     template = random.choice(CAPTION_TEMPLATES)
 
     caption = template.format(
-        ego=ego_name,
-        track=track_name,
-        count=count,
-        relative=relative
+        ego=ego["kart_name"],
+        track=track_name.replace("_", " "),
+        opponents=opponent_description
     )
 
     return [caption]
-
 
 def check_caption(info_file: str, view_index: int):
     captions = generate_caption(info_file, view_index)

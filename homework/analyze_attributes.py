@@ -1,9 +1,12 @@
 
-import json
 from pathlib import Path
 from collections import Counter
+from tqdm.auto import tqdm
 
-from homework.generate_qa import extract_kart_objects, extract_track_info
+from homework.generate_qa import (
+    extract_kart_objects,
+    extract_track_info,
+)
 
 
 def analyze_attributes(data_dir: str):
@@ -20,21 +23,14 @@ def analyze_attributes(data_dir: str):
 
     info_files = sorted(data_dir.glob("*_info.json"))
 
-    for info_path in info_files:
+    print(f"Found {len(info_files)} scenarios.")
+    print(f"Processing approximately {len(info_files) * 10:,} views.")
+
+    for info_path in tqdm(info_files, desc="Analyzing scenarios"):
         track = extract_track_info(str(info_path))
 
-        base_name = info_path.stem.replace("_info", "")
-
+        # Process all 10 camera views
         for view_index in range(10):
-            image_files = list(
-                info_path.parent.glob(
-                    f"{base_name}_{view_index:02d}_im.*"
-                )
-            )
-
-            if not image_files:
-                continue
-
             karts = extract_kart_objects(
                 str(info_path),
                 view_index
@@ -70,17 +66,22 @@ def analyze_attributes(data_dir: str):
                 frequencies["horizontal_position"][horizontal] += 1
                 frequencies["vertical_position"][vertical] += 1
 
-    # Print results
+    # Display results
     for attribute, counts in frequencies.items():
         total = sum(counts.values())
 
-        print(f"\n{'=' * 45}")
-        print(f"{attribute.upper()} (Total: {total})")
-        print("=" * 45)
+        print(f"\n{'=' * 50}")
+        print(f"{attribute.upper()} (Total: {total:,})")
+        print("=" * 50)
 
         for value, count in counts.most_common():
             percentage = count / total * 100 if total else 0
-            print(f"{str(value):25s} {count:8d} ({percentage:5.1f}%)")
+
+            print(
+                f"{str(value):25s} "
+                f"{count:8,d} "
+                f"({percentage:5.1f}%)"
+            )
 
 
 if __name__ == "__main__":
