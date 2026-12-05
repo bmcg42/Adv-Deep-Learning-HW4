@@ -16,6 +16,20 @@ from .data import CaptionDataset, MultiChoiceQADataset
 processor = AutoProcessor.from_pretrained("HuggingFaceTB/SmolVLM-256M-Instruct")
 
 device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+USE_BF16 = device == "cuda" and torch.cuda.is_bf16_supported()
+MODEL_DTYPE = torch.bfloat16 if USE_BF16 else torch.float32
+
+
+def build_image_transform():
+    """Use identical deterministic preprocessing for training and evaluation."""
+    return tv.transforms.Compose(
+        [
+            tv.transforms.Resize(192),
+            tv.transforms.CenterCrop(192),
+            tv.transforms.ToTensor(),
+            tv.transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
+        ]
+    )
 
 
 def load(model_name: str = "clip_model"):
@@ -33,8 +47,8 @@ def load(model_name: str = "clip_model"):
 
     clip.model.load_pretrained(model_path)
     clip.model.eval()
-    if device == "cuda":
-        clip = clip.to(dtype=torch.bfloat16)
+    clip = clip.to(dtype=MODEL_DTYPE)
+    clip.model.eval()
 
     return clip
 
@@ -65,14 +79,7 @@ def clip_data_collator(features: list[dict[str, torch.Tensor]]) -> dict[str, tor
 class CaptionDatasetForTraining(Dataset):
     def __init__(self, dataset: CaptionDataset, processor: AutoProcessor):
         self.dataset = dataset
-        self.image_processor = tv.transforms.Compose(
-            [
-                tv.transforms.Resize(192),
-                tv.transforms.RandomResizedCrop(192, scale=(0.5, 1.0)),
-                tv.transforms.ToTensor(),
-                tv.transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
-            ]
-        )
+        self.image_processor = build_image_transform()
         self.processor = processor
 
     def __len__(self):
@@ -149,11 +156,14 @@ class CLIP(nn.Module):
             return_dict=True,
         )
 
-        # Prefer pooled output; otherwise use CLS token
-        if getattr(outputs, "pooler_output", None) is not None:
-            features = outputs.pooler_output
+        # Idefics3's vision transformer returns patch tokens without a pooled
+        # CLS representation. Mean-pool the patch sequence instead of using
+        # only the first patch, which is not a meaningful global image summary.
+        pooled_output = getattr(outputs, "pooler_output", None)
+        if pooled_output is not None:
+            features = pooled_output
         else:
-            features = outputs.last_hidden_state[:, 0]
+            features = outputs.last_hidden_state.mean(dim=1)
 
         features = self.image_projection(features)
 
@@ -168,12 +178,12 @@ class CLIP(nn.Module):
         outputs = self.text_encoder(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            output_hidden_states=True,
             return_dict=True,
         )
 
-        # Get the final transformer hidden states
-        hidden_states = outputs.hidden_states[-1]
+        # LlamaModel exposes the final layer directly; retaining every layer's
+        # hidden states is unnecessary for contrastive pooling.
+        hidden_states = outputs.last_hidden_state
 
         # Pool the final non-padding token (appropriate for a causal LLM)
         if attention_mask is not None:
@@ -325,6 +335,7 @@ def get_target_modules_for_lora(model: nn.Module) -> list[str]:
 
 def train(
     data_dir: Path | None = None,
+    train_dataset_name: str = "train",
     output_dir: str = "clip",
     num_train_epochs: float = 1.0,  # for debugging purpose, increase this once the dry run works
     per_device_train_batch_size: int = 2**8,
@@ -345,7 +356,7 @@ def train(
     # Initialize model and processor
     vision_encoder = vlm.model.model.vision_model
     text_encoder = vlm.model.model.text_model
-    model = CLIP(vision_encoder, text_encoder).to(device).bfloat16()
+    model = CLIP(vision_encoder, text_encoder).to(device=device, dtype=MODEL_DTYPE)
     model.set_trainable_parameters()
 
     peft_config = LoraConfig(
@@ -366,7 +377,7 @@ def train(
     model.enable_input_require_grads()
 
     # load dataset
-    train_dataset = CaptionDataset("train", data_dir)
+    train_dataset = CaptionDataset(train_dataset_name, data_dir)
     train_dataset = CaptionDatasetForTraining(train_dataset, processor)
 
     training_args = TrainingArguments(
@@ -378,7 +389,7 @@ def train(
         gradient_accumulation_steps=gradient_accumulation_steps,
         gradient_checkpointing=True,
         learning_rate=learning_rate,
-        bf16=True if device == "cuda" else False,
+        bf16=USE_BF16,
         logging_steps=1,
         save_strategy="steps",
         save_steps=50,
@@ -426,21 +437,14 @@ def test(ckpt_path: str, val_dataset: str = "valid_grader"):
     clip = load(ckpt_path)
     clip = clip.model.to(device)
 
-    image_processor = tv.transforms.Compose(
-        [
-            tv.transforms.Resize(192),
-            tv.transforms.CenterCrop(192),
-            tv.transforms.ToTensor(),
-            tv.transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
-        ]
-    )
+    image_processor = build_image_transform()
 
     correct_count = 0
     total_count = 0
 
     for pair in tqdm.tqdm(testset):
         image = Image.open(pair["image_path"]).convert("RGB")
-        pixel_values = image_processor(image).unsqueeze(0).to(device).bfloat16()
+        pixel_values = image_processor(image).unsqueeze(0).to(device=device, dtype=MODEL_DTYPE)
         text_inputs = processor(
             text=[s + processor.tokenizer.eos_token for s in pair["candidates"]],
             return_tensors="pt",
