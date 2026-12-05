@@ -424,7 +424,7 @@ def generate_dataset(data_dir: str, output_file: str):
         for view_index in range(10):
             image_path = (
                 info_path.parent /
-                f"{base_name}_{view_index:02d}_im.png"
+                f"{base_name}_{view_index:02d}_im.jpg"
             )
 
             if not image_path.exists():
@@ -437,7 +437,7 @@ def generate_dataset(data_dir: str, output_file: str):
 
             for qa in qa_pairs:
                 dataset.append({
-                    "image": str(image_path),
+                    "image_file": str(image_path),
                     "question": qa["question"],
                     "answer": qa["answer"]
                 })
