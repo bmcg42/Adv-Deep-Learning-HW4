@@ -437,7 +437,7 @@ def generate_dataset(data_dir: str, output_file: str):
 
             for qa in qa_pairs:
                 dataset.append({
-                    "image_file": str(image_path),
+                    "image_file": f"{info_path.parent.name}/{image_path.name}",
                     "question": qa["question"],
                     "answer": qa["answer"]
                 })
