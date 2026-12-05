@@ -131,79 +131,151 @@ def draw_detections(
     return np.array(pil_image)
 
 
+
 def extract_kart_objects(
-    info_path: str, view_index: int, img_width: int = 150, img_height: int = 100, min_box_size: int = 5
+    info_path: str,
+    view_index: int,
+    img_width: int = 150,
+    img_height: int = 100,
+    min_box_size: int = 5
 ) -> list:
-    """
-    Extract kart objects from the info.json file, including their center points and identify the center kart.
-    Filters out karts that are out of sight (outside the image boundaries).
 
-    Args:
-        info_path: Path to the corresponding info.json file
-        view_index: Index of the view to analyze
-        img_width: Width of the image (default: 150)
-        img_height: Height of the image (default: 100)
+    with open(info_path) as f:
+        info = json.load(f)
 
-    Returns:
-        List of kart objects, each containing:
-        - instance_id: The track ID of the kart
-        - kart_name: The name of the kart
-        - center: (x, y) coordinates of the kart's center
-        - is_center_kart: Boolean indicating if this is the kart closest to image center
-    """
+    detections = info["detections"][view_index]
+    kart_objects = []
 
-    raise NotImplementedError("Not implemented")
+    # Scale coordinates from original 600x400 resolution
+    scale_x = img_width / ORIGINAL_WIDTH
+    scale_y = img_height / ORIGINAL_HEIGHT
 
+    for detection in detections:
+        class_id, track_id, x1, y1, x2, y2 = detection
+
+        # Only process karts
+        if class_id != 1:
+            continue
+
+        # Scale bounding box
+        x1, x2 = x1 * scale_x, x2 * scale_x
+        y1, y2 = y1 * scale_y, y2 * scale_y
+
+        # Filter small or out-of-image detections
+        if (x2 - x1) < min_box_size or (y2 - y1) < min_box_size:
+            continue
+
+        if x2 < 0 or x1 > img_width or y2 < 0 or y1 > img_height:
+            continue
+
+        # Calculate center
+        center_x = (x1 + x2) / 2
+        center_y = (y1 + y2) / 2
+
+        kart_objects.append({
+            "instance_id": track_id,
+            "kart_name": info["karts"][track_id],
+            "center": (center_x, center_y),
+            "is_center_kart": False
+        })
+
+    # Identify kart closest to image center
+    image_center = (img_width / 2, img_height / 2)
+
+    if kart_objects:
+        center_kart = min(
+            kart_objects,
+            key=lambda kart: (
+                (kart["center"][0] - image_center[0]) ** 2
+                + (kart["center"][1] - image_center[1]) ** 2
+            )
+        )
+        center_kart["is_center_kart"] = True
+
+    return kart_objects
 
 def extract_track_info(info_path: str) -> str:
-    """
-    Extract track information from the info.json file.
+    with open(info_path) as f:
+        info = json.load(f)
 
-    Args:
-        info_path: Path to the info.json file
-
-    Returns:
-        Track name as a string
-    """
-
-    raise NotImplementedError("Not implemented")
+    return info["track"]
 
 
-def generate_qa_pairs(info_path: str, view_index: int, img_width: int = 150, img_height: int = 100) -> list:
-    """
-    Generate question-answer pairs for a given view.
+def generate_qa_pairs(
+    info_path: str,
+    view_index: int,
+    img_width: int = 150,
+    img_height: int = 100
+) -> list:
 
-    Args:
-        info_path: Path to the info.json file
-        view_index: Index of the view to analyze
-        img_width: Width of the image (default: 150)
-        img_height: Height of the image (default: 100)
+    karts = extract_kart_objects(
+        info_path, view_index, img_width, img_height
+    )
 
-    Returns:
-        List of dictionaries, each containing a question and answer
-    """
-    # 1. Ego car question
-    # What kart is the ego car?
+    track = extract_track_info(info_path)
 
-    # 2. Total karts question
-    # How many karts are there in the scenario?
+    qa_pairs = []
 
-    # 3. Track information questions
-    # What track is this?
+    def add(question, answer):
+        qa_pairs.append({
+            "question": question,
+            "answer": str(answer)
+        })
 
-    # 4. Relative position questions for each kart
-    # Is {kart_name} to the left or right of the ego car?
-    # Is {kart_name} in front of or behind the ego car?
-    # Where is {kart_name} relative to the ego car?
+    if not karts:
+        return qa_pairs
 
-    # 5. Counting questions
-    # How many karts are to the left of the ego car?
-    # How many karts are to the right of the ego car?
-    # How many karts are in front of the ego car?
-    # How many karts are behind the ego car?
+    ego = next(k for k in karts if k["is_center_kart"])
+    opponents = [k for k in karts if not k["is_center_kart"]]
 
-    raise NotImplementedError("Not implemented")
+    # 1. Ego kart
+    add("What kart is the ego car?", ego["kart_name"])
 
+    # 2. Total visible karts
+    add("How many karts are there in the scenario?", len(karts))
+
+    # 3. Track
+    add("What track is this?", track)
+
+    left = right = front = behind = 0
+
+    # 4. Relative positions
+    for kart in opponents:
+        name = kart["kart_name"]
+
+        dx = kart["center"][0] - ego["center"][0]
+        dy = kart["center"][1] - ego["center"][1]
+
+        horizontal = "left" if dx < 0 else "right"
+        vertical = "in front of" if dy < 0 else "behind"
+
+        left += dx < 0
+        right += dx > 0
+        front += dy < 0
+        behind += dy > 0
+
+        add(
+            f"Is {name} to the left or right of the ego car?",
+            horizontal
+        )
+
+        add(
+            f"Is {name} in front of or behind the ego car?",
+            vertical
+        )
+
+        add(
+            f"Where is {name} relative to the ego car?",
+            f"{horizontal} and {vertical}"
+        )
+
+    # 5. Counting
+    add("How many karts are to the left of the ego car?", left)
+    add("How many karts are to the right of the ego car?", right)
+    add("How many karts are in front of the ego car?", front)
+    add("How many karts are behind the ego car?", behind)
+
+    return qa_pairs
 
 def check_qa_pairs(info_file: str, view_index: int):
     """
