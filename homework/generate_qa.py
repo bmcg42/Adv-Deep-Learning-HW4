@@ -33,33 +33,40 @@ ORIGINAL_HEIGHT = 400
 import random
 random.seed(42)
 
+
 QUESTION_TEMPLATES = {
     "kart_count": [
+        "How many karts are there in the scenario?",
         "How many karts are visible in the image?",
-        "Count the racing karts in this view.",
         "What is the total number of visible karts?"
     ],
     "track": [
+        "What track is this?",
         "What track is shown in the image?",
-        "Which track is the race taking place on?",
-        "Identify the track."
+        "Which track is the race taking place on?"
     ],
     "ego": [
+        "What kart is the ego car?",
         "Which kart am I controlling?",
-        "What is the name of the ego kart?",
-        "Identify the player's kart."
+        "What is the name of the ego kart?"
     ],
     "horizontal": [
-        "Is {kart} to the left or right of the ego kart?",
-        "Where is {kart} positioned horizontally relative to the ego kart?",
-        "Is {kart} on the left or right side of the player's kart?"
+        "Is {kart} to the left or right of the ego car?",
+        "Where is {kart} positioned horizontally relative to the ego car?"
     ],
     "vertical": [
-        "Is {kart} in front of or behind the ego kart?",
-        "Where is {kart} positioned relative to the ego kart along the track?",
-        "Is {kart} ahead of or behind the player's kart?"
+        "Is {kart} in front of or behind the ego car?",
+        "Where is {kart} positioned relative to the ego car along the track?"
+    ],
+    "spatial": [
+        "Where is {kart} relative to the ego car?",
+        "What is the position of {kart} relative to the ego car?"
+    ],
+    "directional_count": [
+        "How many karts are {direction} of the ego car?"
     ]
 }
+
 
 from functools import lru_cache
 import json
@@ -232,6 +239,7 @@ def extract_track_info(info_path: str) -> str:
     return info["track"]
 
 
+
 def generate_qa_pairs(
     info_path: str,
     view_index: int,
@@ -239,7 +247,7 @@ def generate_qa_pairs(
     img_height: int = 100
 ) -> list:
 
-    info = load_info(str(info_path))
+    info = load_info(info_path)
 
     karts = extract_kart_objects(
         info_path,
@@ -252,8 +260,6 @@ def generate_qa_pairs(
 
     def add(question_type, answer, **kwargs):
         question = random.choice(QUESTION_TEMPLATES[question_type])
-
-        # Insert variables into the question template
         question = question.format(**kwargs)
 
         qa_pairs.append({
@@ -265,7 +271,7 @@ def generate_qa_pairs(
     # 1. Track identification
     add("track", extract_track_info(info_path))
 
-    # 2. Ego kart identification from metadata
+    # 2. Ego identification from metadata
     if 0 <= view_index < len(info["karts"]):
         ego_name = info["karts"][view_index]
         add("ego", ego_name)
@@ -273,52 +279,97 @@ def generate_qa_pairs(
     # 3. Total visible kart count
     add("kart_count", len(karts))
 
-    # 4. Individual opponent spatial relationships
-    ego_karts = [k for k in karts if k["is_ego"]]
+    # 4. Spatial questions require a detected ego kart
+    ego = next(
+        (k for k in karts if k["is_ego"]),
+        None
+    )
 
-    if len(ego_karts) != 1:
+    if ego is None:
         return qa_pairs
 
-    ego = ego_karts[0]
     ego_x, ego_y = ego["center"]
 
     opponents = [k for k in karts if not k["is_ego"]]
 
+    # 5. Determine directional relationships
+    directions = {
+        "left": [],
+        "right": [],
+        "in front of": [],
+        "behind": []
+    }
+
     for kart in opponents:
-        kart_x, kart_y = kart["center"]
+        x, y = kart["center"]
 
-        dx = kart_x - ego_x
-        dy = kart_y - ego_y
+        dx = x - ego_x
+        dy = y - ego_y
 
-        # Horizontal position
         if dx < 0:
-            horizontal_answer = "left"
+            directions["left"].append((abs(dx), kart))
         elif dx > 0:
-            horizontal_answer = "right"
-        else:
-            horizontal_answer = None
+            directions["right"].append((abs(dx), kart))
 
-        if horizontal_answer:
+        if dy < 0:
+            directions["in front of"].append((abs(dy), kart))
+        elif dy > 0:
+            directions["behind"].append((abs(dy), kart))
+
+    # 6. Directional counts
+    for direction, candidates in directions.items():
+        add(
+            "directional_count",
+            len(candidates),
+            direction=direction
+        )
+
+    # 7. Select closest opponent in each direction
+    closest_by_direction = {}
+
+    for direction, candidates in directions.items():
+        if candidates:
+            _, closest = min(candidates, key=lambda item: item[0])
+            closest_by_direction[direction] = closest
+
+    # 8. Generate individual horizontal/vertical questions
+    for direction in ("left", "right", "in front of", "behind"):
+
+        kart = closest_by_direction.get(direction)
+
+        if kart is None:
+            continue
+
+        if direction in ("left", "right"):
             add(
                 "horizontal",
-                horizontal_answer,
+                direction,
                 kart=kart["kart_name"]
             )
-
-        # Vertical position
-        if dy < 0:
-            vertical_answer = "in front of"
-        elif dy > 0:
-            vertical_answer = "behind"
         else:
-            vertical_answer = None
-
-        if vertical_answer:
             add(
                 "vertical",
-                vertical_answer,
+                direction,
                 kart=kart["kart_name"]
             )
+
+    # 9. Generate combined spatial questions for selected opponents
+    selected_opponents = {
+        kart["instance_id"]: kart
+        for kart in closest_by_direction.values()
+    }
+
+    for kart in selected_opponents.values():
+        x, y = kart["center"]
+
+        horizontal = "left" if x < ego_x else "right"
+        vertical = "front" if y < ego_y else "behind"
+
+        add(
+            "spatial",
+            f"{vertical} and {horizontal}",
+            kart=kart["kart_name"]
+        )
 
     return qa_pairs
 
