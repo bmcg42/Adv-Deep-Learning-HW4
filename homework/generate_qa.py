@@ -34,90 +34,32 @@ import random
 random.seed(42)
 
 QUESTION_TEMPLATES = {
-    # 1. Kart identification
-    "ego_kart": [
-        "What kart is the player controlling?",
-        "Which kart is the player's kart?",
-        "What is the name of the ego kart?",
-        "Identify the kart being driven by the player.",
-        "Which kart belongs to the player?",
-    ],
-
-    # 2. Kart counting
     "kart_count": [
-        "How many karts are visible?",
-        "Count the karts in the image.",
-        "How many racing karts can you see?",
-        "What is the total number of visible karts?",
-        "How many karts appear in this view?",
+        "How many karts are visible in the image?",
+        "Count the racing karts in this view.",
+        "What is the total number of visible karts?"
     ],
-
-    # 3. Track identification
     "track": [
-        "What track is this race taking place on?",
-        "Which track are the karts racing on?",
-        "Identify the racing track.",
-        "What is the name of this course?",
-        "Which course is shown in the image?",
+        "What track is shown in the image?",
+        "Which track is the race taking place on?",
+        "Identify the track."
     ],
-
-    # 4. Horizontal position of an opponent
-    "kart_horizontal": [
-        "Is {name} to the left or right of the ego kart?",
-        "Where is {name} horizontally relative to the player?",
-        "Is {name} positioned left or right of the player's kart?",
-        "Which side of the ego kart is {name} on?",
-        "Is {name} on the player's left or right?",
+    "ego": [
+        "Which kart am I controlling?",
+        "What is the name of the ego kart?",
+        "Identify the player's kart."
     ],
-
-    # 5. Vertical position of an opponent
-    "kart_vertical": [
-        "Is {name} in front of or behind the ego kart?",
-        "Is {name} ahead of or behind the player?",
-        "Where is {name} positioned relative to the player's forward direction?",
-        "Is {name} ahead of the ego kart or trailing behind it?",
-        "Is {name} in front of the player's kart or following it?",
+    "horizontal": [
+        "Is {kart} to the left or right of the ego kart?",
+        "Where is {kart} positioned horizontally relative to the ego kart?",
+        "Is {kart} on the left or right side of the player's kart?"
     ],
-
-    # 6. Combined relative position
-    "kart_relative_position": [
-        "Where is {name} relative to the ego kart?",
-        "Describe the position of {name} relative to the player.",
-        "In which direction is {name} from the player's kart?",
-        "Where is {name} located compared with the ego kart?",
-        "Describe where {name} is positioned in relation to the player.",
-    ],
-
-    # 7. Counting opponents by position
-    "count_left": [
-        "How many karts are to the left of the ego kart?",
-        "How many opponents are on the player's left?",
-        "Count the karts positioned left of the player.",
-        "How many visible karts are left of the player's kart?",
-    ],
-
-    "count_right": [
-        "How many karts are to the right of the ego kart?",
-        "How many opponents are on the player's right?",
-        "Count the karts positioned right of the player.",
-        "How many visible karts are right of the player's kart?",
-    ],
-
-    "count_front": [
-        "How many karts are in front of the ego kart?",
-        "How many opponents are ahead of the player?",
-        "Count the karts positioned in front of the player.",
-        "How many visible karts are ahead of the player's kart?",
-    ],
-
-    "count_behind": [
-        "How many karts are behind the ego kart?",
-        "How many opponents are trailing the player?",
-        "Count the karts positioned behind the player.",
-        "How many visible karts are behind the player's kart?",
-    ],
+    "vertical": [
+        "Is {kart} in front of or behind the ego kart?",
+        "Where is {kart} positioned relative to the ego kart along the track?",
+        "Is {kart} ahead of or behind the player's kart?"
+    ]
 }
-
 
 from functools import lru_cache
 import json
@@ -228,6 +170,7 @@ def draw_detections(
 
 
 
+
 def extract_kart_objects(
     info_path: str,
     view_index: int,
@@ -255,13 +198,21 @@ def extract_kart_objects(
 
         track_id = int(track_id)
 
+        if track_id < 0 or track_id >= len(info["karts"]):
+            continue
+
+        # Scale bounding box
         x1, x2 = x1 * scale_x, x2 * scale_x
         y1, y2 = y1 * scale_y, y2 * scale_y
 
-        if (x2 - x1) < min_box_size or (y2 - y1) < min_box_size:
-            continue
+        # Clip to image boundaries
+        x1 = max(0, x1)
+        y1 = max(0, y1)
+        x2 = min(img_width, x2)
+        y2 = min(img_height, y2)
 
-        if x2 < 0 or x1 > img_width or y2 < 0 or y1 > img_height:
+        # Filter invalid or very small boxes
+        if x2 - x1 < min_box_size or y2 - y1 < min_box_size:
             continue
 
         center_x = (x1 + x2) / 2
@@ -271,26 +222,15 @@ def extract_kart_objects(
             "instance_id": track_id,
             "kart_name": info["karts"][track_id],
             "center": (center_x, center_y),
-            "is_center_kart": False
+            "is_ego": track_id == view_index
         })
-
-    image_center = (img_width / 2, img_height / 2)
-
-    if kart_objects:
-        center_kart = min(
-            kart_objects,
-            key=lambda kart: (
-                (kart["center"][0] - image_center[0]) ** 2
-                + (kart["center"][1] - image_center[1]) ** 2
-            )
-        )
-        center_kart["is_center_kart"] = True
 
     return kart_objects
 
 def extract_track_info(info_path: str) -> str:
     info = load_info(str(info_path))
     return info["track"]
+
 
 def generate_qa_pairs(
     info_path: str,
@@ -299,73 +239,88 @@ def generate_qa_pairs(
     img_height: int = 100
 ) -> list:
 
-    karts = extract_kart_objects(
-        info_path, view_index, img_width, img_height
-    )
+    info = load_info(str(info_path))
 
-    track = extract_track_info(info_path)
+    karts = extract_kart_objects(
+        info_path,
+        view_index,
+        img_width,
+        img_height
+    )
 
     qa_pairs = []
 
     def add(question_type, answer, **kwargs):
         question = random.choice(QUESTION_TEMPLATES[question_type])
+
+        # Insert variables into the question template
         question = question.format(**kwargs)
 
         qa_pairs.append({
+            "question_type": question_type,
             "question": question,
             "answer": str(answer)
         })
 
-    if not karts:
-        return qa_pairs
+    # 1. Track identification
+    add("track", extract_track_info(info_path))
 
-    ego = next(k for k in karts if k["is_center_kart"])
-    opponents = [k for k in karts if not k["is_center_kart"]]
+    # 2. Ego kart identification from metadata
+    if 0 <= view_index < len(info["karts"]):
+        ego_name = info["karts"][view_index]
+        add("ego", ego_name)
 
-    # 1. Ego kart
-    add("ego_kart", ego["kart_name"])
-
-    # 2. Total visible karts
+    # 3. Total visible kart count
     add("kart_count", len(karts))
 
-    # 3. Track
-    add("track", track)
+    # 4. Individual opponent spatial relationships
+    ego_karts = [k for k in karts if k["is_ego"]]
 
-    left = right = front = behind = 0
+    if len(ego_karts) != 1:
+        return qa_pairs
 
-    # 4. Relative positions
+    ego = ego_karts[0]
+    ego_x, ego_y = ego["center"]
+
+    opponents = [k for k in karts if not k["is_ego"]]
+
     for kart in opponents:
-        name = kart["kart_name"]
+        kart_x, kart_y = kart["center"]
 
-        dx = kart["center"][0] - ego["center"][0]
-        dy = kart["center"][1] - ego["center"][1]
+        dx = kart_x - ego_x
+        dy = kart_y - ego_y
 
-        horizontal = "left" if dx < 0 else "right"
-        vertical = "in front of" if dy < 0 else "behind"
+        # Horizontal position
+        if dx < 0:
+            horizontal_answer = "left"
+        elif dx > 0:
+            horizontal_answer = "right"
+        else:
+            horizontal_answer = None
 
-        left += dx < 0
-        right += dx > 0
-        front += dy < 0
-        behind += dy > 0
+        if horizontal_answer:
+            add(
+                "horizontal",
+                horizontal_answer,
+                kart=kart["kart_name"]
+            )
 
-        add("kart_horizontal", horizontal, name=name)
+        # Vertical position
+        if dy < 0:
+            vertical_answer = "in front of"
+        elif dy > 0:
+            vertical_answer = "behind"
+        else:
+            vertical_answer = None
 
-        add("kart_vertical", vertical, name=name)
-
-        add(
-            "kart_relative_position",
-            f"{name} is {horizontal} and {vertical} of the ego kart",
-            name=name
-        )
-
-    # 5. Counting
-    add("count_left", left)
-    add("count_right", right)
-    add("count_front", front)
-    add("count_behind", behind)
+        if vertical_answer:
+            add(
+                "vertical",
+                vertical_answer,
+                kart=kart["kart_name"]
+            )
 
     return qa_pairs
-
 
 def check_qa_pairs(info_file: str, view_index: int):
     """
@@ -402,13 +357,6 @@ def check_qa_pairs(info_file: str, view_index: int):
         print("-" * 50)
 
 
-"""
-Usage Example: Visualize QA pairs for a specific file and view:
-   python generate_qa.py check --info_file ../data/valid/00000_info.json --view_index 0
-
-You probably need to add additional commands to Fire below.
-"""
-
 import json
 from pathlib import Path
 import random
@@ -441,7 +389,8 @@ def generate_dataset(data_dir: str, output_file: str):
                 dataset.append({
                     "image_file": f"{info_path.parent.name}/{image_path.name}",
                     "question": qa["question"],
-                    "answer": qa["answer"]
+                    "answer": qa["answer"],
+                    "question_type": qa["question_type"]
                 })
 
     random.shuffle(dataset)

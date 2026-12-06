@@ -10,17 +10,6 @@ from .generate_qa import (
     load_info
 )
 
-import random
-random.seed(42)
-
-CAPTION_TEMPLATES = [
-    "A {ego} kart is racing on the {track} track. {opponents}",
-    "The player's kart is {ego}, competing on {track}. {opponents}",
-    "A racing scene on {track} features the player's {ego} kart. {opponents}",
-    "On the {track} course, the player's {ego} kart is visible. {opponents}",
-]
-
-
 def generate_caption(
     info_path: str,
     view_index: int,
@@ -31,59 +20,71 @@ def generate_caption(
     karts = extract_kart_objects(
         info_path, view_index, img_width, img_height
     )
-    track_name = extract_track_info(info_path)
 
+    track_name = extract_track_info(info_path).replace("_", " ")
+
+    captions = []
+
+    # 1. Track identification
+    captions.append(f"The track is {track_name}.")
+
+    # 2. Kart count
+    captions.append(f"There are {len(karts)} karts in the scene.")
+
+    # 3. Ego identification
     ego = next(
-        (k for k in karts if k["is_center_kart"]),
+        (k for k in karts if k["is_ego"]),
         None
     )
 
     if ego is None:
-        return []
+        return captions
 
-    others = [k for k in karts if not k["is_center_kart"]]
+    captions.append(f"{ego['kart_name']} is the ego car.")
 
-    if not others:
-        opponent_description = random.choice([
-            "No other karts are visible.",
-            "The player's kart is the only visible kart.",
-            "The racing scene contains no visible opponents.",
-        ])
-    else:
-        descriptions = []
+    # 4. Find closest opponent in each direction
+    opponents = [k for k in karts if not k["is_ego"]]
 
-        for kart in others:
-            x, y = kart["center"]
-            ego_x, ego_y = ego["center"]
+    directions = {
+        "left": [],
+        "right": [],
+        "in front of": [],
+        "behind": []
+    }
 
-            horizontal = "to the left" if x < ego_x else "to the right"
-            vertical = (
-                "higher in the image"
-                if y < ego_y
-                else "lower in the image"
-            )
+    ego_x, ego_y = ego["center"]
 
-            descriptions.append(
-                f"{kart['kart_name']} is {horizontal} "
-                f"and {vertical} relative to the player's kart"
-            )
+    for kart in opponents:
+        x, y = kart["center"]
 
-        opponent_description = (
-            f"{len(others)} other "
-            f"{'kart is' if len(others) == 1 else 'karts are'} visible. "
-            + "; ".join(descriptions)
-            + "."
+        dx = x - ego_x
+        dy = y - ego_y
+
+        if dx < 0:
+            directions["left"].append((abs(dx), kart))
+        elif dx > 0:
+            directions["right"].append((abs(dx), kart))
+
+        if dy < 0:
+            directions["in front of"].append((abs(dy), kart))
+        elif dy > 0:
+            directions["behind"].append((abs(dy), kart))
+
+    # 5. Generate spatial captions
+    for direction, candidates in directions.items():
+
+        if not candidates:
+            continue
+
+        _, closest = min(candidates, key=lambda item: item[0])
+
+        captions.append(
+            f"{closest['kart_name']} is {direction} of the ego car."
+            if direction in ("left", "right")
+            else f"{closest['kart_name']} is {direction} the ego car."
         )
 
-    template = random.choice(CAPTION_TEMPLATES)
-
-    caption = template.format(
-        ego=ego["kart_name"],
-        track=track_name.replace("_", " "),
-        opponents=opponent_description
-    )
-
-    return [caption]
+    return captions
 
 def check_caption(info_file: str, view_index: int):
     captions = generate_caption(info_file, view_index)
