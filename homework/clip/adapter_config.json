@@ -27,14 +27,14 @@
   "target_modules": [
     "gate_proj",
     "fc1",
-    "fc2",
     "v_proj",
+    "up_proj",
     "down_proj",
+    "k_proj",
     "o_proj",
     "out_proj",
-    "up_proj",
-    "q_proj",
-    "k_proj"
+    "fc2",
+    "q_proj"
   ],
   "task_type": "FEATURE_EXTRACTION",
   "trainable_token_indices": null,
